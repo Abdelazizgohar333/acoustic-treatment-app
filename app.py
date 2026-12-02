@@ -73,8 +73,8 @@ def eyring_abs(V, S, T):
     return S * (1 - math.exp(-0.161 * V / (S * T)))
 
 
-def added_sabins(rec):
-    return sum(COEF[t] * rec[t] for t in COEF)
+def added_sabins(rec, coef=COEF):
+    return sum(coef[t] * rec[t] for t in coef)
 
 
 def range_problems(L, W, H, use_case):
@@ -120,7 +120,15 @@ def distribute(needed, weights, limits):
 
 
 st.title("Room acoustic recommendation engine")
-st.caption("ML predicts the treatment mix; the measured RT60 sets the quantities (Sabine); "
+MODES = ["Recommend treatment", "Check an existing treatment"]
+mode = st.sidebar.radio("What do you want to do?", MODES,
+                        help="Recommend: the app designs the treatment. Check: you enter a treatment that is "
+                             "already installed (or planned, or temporary) and the app predicts its result.")
+checking = mode == MODES[1]
+st.caption("Check mode: you enter the installed treatment; the app predicts RT60, C50, D50 and STI with Sabine, "
+           "Barron's revised theory and the STI model, and compares with your after-treatment measurement."
+           if checking else
+           "ML predicts the treatment mix; the measured RT60 sets the quantities (Sabine); "
            "C50/C80/D50 from Barron's revised theory, STI from RT and background noise.")
 
 try:
@@ -248,80 +256,119 @@ with left:
     if have_meas:
         meas_c50 = st.number_input("Measured C50, empty room (dB)", -20.0, 20.0, 0.0, 0.1, key="meas_c50")
         meas_sti = st.number_input("Measured STI, empty room", 0.0, 1.0, 0.50, 0.01, key="meas_sti")
-    if st.button("Recommend treatment"):
+    coef = dict(COEF)                        # absorption per m² (per unit for bass traps), mid band
+    installed, meas_after = None, None
+    if checking:
+        st.subheader("Installed treatment")
+        installed = {
+            "absorptive_panels_m2": st.number_input("Wall panels (m²)", 0.0, 2000.0, 15.0, 0.5),
+            "ceiling_clouds_m2": st.number_input("Ceiling clouds / absorbent ceiling (m²)", 0.0, 5000.0, 10.0, 0.5),
+            "acoustic_curtains_m2": st.number_input("Curtains (m²)", 0.0, 2000.0, 0.0, 0.5),
+            "bass_traps_units": int(st.number_input("Bass traps (count)", 0, 100, 0, 1)),
+            "diffusers_m2": st.number_input("Diffusers (m²)", 0.0, 2000.0, 0.0, 0.5,
+                                            help="Diffusers scatter sound; they add almost no absorption."),
+        }
+        with st.expander("Absorption of the products (optional)"):
+            st.caption("Mid-frequency (500 Hz–1 kHz) values. Defaults are the app's typical products; "
+                       "replace them with the datasheet or paper values if you know them.")
+            coef["absorptive_panels_m2"] = st.number_input("Panel α", 0.05, 1.2, PANEL_ABS[0], 0.05)
+            coef["ceiling_clouds_m2"] = st.number_input("Cloud / ceiling α", 0.05, 1.2, CLOUD_ABS[0], 0.05)
+            coef["acoustic_curtains_m2"] = st.number_input("Curtain α", 0.05, 1.2, CURTAIN_TREAT_ABS[0], 0.05)
+            coef["bass_traps_units"] = st.number_input("Bass trap (m² sabins each)", 0.1, 5.0,
+                                                       BASS_TRAP_SABINS[0], 0.1)
+        has_after = st.checkbox("I measured the RT60 after treatment", value=False,
+                                help="Empty room, same method as before (REW, mean of 500 Hz and 1 kHz).")
+        if has_after:
+            meas_after = st.number_input("Measured empty-room RT60 after treatment (s)", 0.1, 10.0, 0.60, 0.01)
+    if st.button(MODES[1].replace("an existing", "this").capitalize() if checking else MODES[0]):
         st.session_state["show_results"] = True   # keep results; they update live as inputs change
     go = st.session_state.get("show_results", False)
 
 with right:
     if not go:
-        st.info("Enter the room and press Recommend treatment.")
+        st.info("Enter the room and press " + ("Check this treatment." if checking else "Recommend treatment."))
         st.stop()
 
     V, F = L * W * H, L * W
     problems = range_problems(L, W, H, cat_vals["use_case"])
-    if problems:
+    if problems and not checking:   # the range only limits the ML; check mode uses physics alone
         st.error("**Outside the model's valid range** - the model was not trained on rooms like this, "
                  "so the treatment mix is not reliable:\n\n- " + "\n- ".join(problems))
-    room = pd.DataFrame([{"length_m": L, "width_m": W, "height_m": H,
-                          "window_ratio": window_ratio, "curtain_coverage": curtain_coverage,
-                          "rt60_empty_s": rt_before, "rt60_125_empty_s": rt_before_low, **cat_vals}])
-    X = build_features(room)   # same features as training (generate.py)
-
-    # 1) ML: treatment mix
-    ml = {t: max(0.0, float(m.predict(X)[0])) for t, m in models.items()}
-    ml["bass_traps_units"] = int(np.clip(round(ml["bass_traps_units"]), 0, 16))  # same cap as generate.py
-
-    # 2) Calibrate quantities to the measured RT60, within physical area limits
     A0 = 0.161 * V / rt_before
     A_design = A0 + DESIGN_OCCUPANCY * k * F          # DIN 18041 reference state: 80% occupied
     needed = max(0.0, 0.161 * V / target - A_design)
-    wall_area = 2 * (L + W) * H
-    window_area = wall_area * window_ratio
-    limits = {
-        "absorptive_panels_m2": 0.45 * (wall_area - window_area),   # max 45% of the solid walls
-        "ceiling_clouds_m2": 0.0 if cat_vals["ceiling_type"] in ABSORPTIVE_CEILINGS else 0.40 * F,
-        "acoustic_curtains_m2": 1.2 * window_area,                  # pleated curtains over the windows
-    }
-    rec = dict(ml)
-    fixed_sabins = COEF["bass_traps_units"] * ml["bass_traps_units"]
-    ml_sabins = {t: COEF[t] * ml[t] for t in SCALABLE}
-    scale = (max(0.0, needed - fixed_sabins) / sum(ml_sabins.values())) if sum(ml_sabins.values()) > 0 else 0.0
-    if needed == 0:
-        rec.update({t: 0.0 for t in SCALABLE})
-        st.success("Measured RT60 already meets the target - no absorption needed.")
-        shortfall = 0.0
-    else:
-        weights = ml_sabins if sum(ml_sabins.values()) > 0 else \
-            {"absorptive_panels_m2": 0.65, "ceiling_clouds_m2": 0.35, "acoustic_curtains_m2": 0.0}
-        areas, shortfall = distribute(max(0.0, needed - fixed_sabins), weights, limits)
-        rec.update(areas)
 
-    st.subheader("Recommended treatment (calibrated to measured RT60)")
-    st.caption(f"Target used: {target:.2f} s at 80% occupancy "
-               f"({'your own value' if custom else f'DIN 18041 group {din_group}'}).")
-    cols = st.columns(5)
-    labels = ["Panels (m²)", "Clouds (m²)", "Curtains (m²)", "Bass traps", "Diffusers (m²)"]
-    for col, t, lab in zip(cols, TARGETS, labels):
-        val = f"{rec[t]:.0f}" if t == "bass_traps_units" else f"{rec[t]:.1f}"
-        delta = None if t not in SCALABLE else f"ML raw {ml[t]:.1f}"
-        col.metric(lab, val, delta, delta_color="off")
-    st.caption(f"Missing absorption from measurement: {needed:.1f} m² sabins · "
-               f"ML mix provided {added_sabins(ml):.1f} · scale factor {scale:.2f} · "
-               f"area limits: panels {limits['absorptive_panels_m2']:.0f} m², "
-               f"clouds {limits['ceiling_clouds_m2']:.0f} m², curtains {limits['acoustic_curtains_m2']:.0f} m²")
-    capped = [lab for t, lab in zip(SCALABLE, labels) if limits[t] > 0 and rec[t] >= limits[t] - 0.05]
-    if capped:
-        st.info("Reached the area limit: " + ", ".join(capped) + ". The rest was moved to the other items.")
-    if shortfall > 0.5:
-        st.warning(f"Even with every surface at its limit, {shortfall:.0f} m² sabins are still missing. "
-                   "The target can't be reached with these treatment types - consider a higher-absorption "
-                   "ceiling (acoustic tiles), upholstered seats, or a less strict target.")
-    if needed > 0 and scale > 0 and not (1 / 3 <= scale <= 3):
-        st.warning("The model and the measurement disagree a lot (scale factor far from 1). "
-                   "Check the materials you entered, or re-measure the RT60.")
+    if not checking:
+        room = pd.DataFrame([{"length_m": L, "width_m": W, "height_m": H,
+                              "window_ratio": window_ratio, "curtain_coverage": curtain_coverage,
+                              "rt60_empty_s": rt_before, "rt60_125_empty_s": rt_before_low, **cat_vals}])
+        X = build_features(room)   # same features as training (generate.py)
+
+        # 1) ML: treatment mix
+        ml = {t: max(0.0, float(m.predict(X)[0])) for t, m in models.items()}
+        ml["bass_traps_units"] = int(np.clip(round(ml["bass_traps_units"]), 0, 16))  # same cap as generate.py
+
+        # 2) Calibrate quantities to the measured RT60, within physical area limits
+        wall_area = 2 * (L + W) * H
+        window_area = wall_area * window_ratio
+        limits = {
+            "absorptive_panels_m2": 0.45 * (wall_area - window_area),   # max 45% of the solid walls
+            "ceiling_clouds_m2": 0.0 if cat_vals["ceiling_type"] in ABSORPTIVE_CEILINGS else 0.40 * F,
+            "acoustic_curtains_m2": 1.2 * window_area,                  # pleated curtains over the windows
+        }
+        rec = dict(ml)
+        fixed_sabins = COEF["bass_traps_units"] * ml["bass_traps_units"]
+        ml_sabins = {t: COEF[t] * ml[t] for t in SCALABLE}
+        scale = (max(0.0, needed - fixed_sabins) / sum(ml_sabins.values())) if sum(ml_sabins.values()) > 0 else 0.0
+        if needed == 0:
+            rec.update({t: 0.0 for t in SCALABLE})
+            st.success("Measured RT60 already meets the target - no absorption needed.")
+            shortfall = 0.0
+        else:
+            weights = ml_sabins if sum(ml_sabins.values()) > 0 else \
+                {"absorptive_panels_m2": 0.65, "ceiling_clouds_m2": 0.35, "acoustic_curtains_m2": 0.0}
+            areas, shortfall = distribute(max(0.0, needed - fixed_sabins), weights, limits)
+            rec.update(areas)
+
+        st.subheader("Recommended treatment (calibrated to measured RT60)")
+        st.caption(f"Target used: {target:.2f} s at 80% occupancy "
+                   f"({'your own value' if custom else f'DIN 18041 group {din_group}'}).")
+        cols = st.columns(5)
+        labels = ["Panels (m²)", "Clouds (m²)", "Curtains (m²)", "Bass traps", "Diffusers (m²)"]
+        for col, t, lab in zip(cols, TARGETS, labels):
+            val = f"{rec[t]:.0f}" if t == "bass_traps_units" else f"{rec[t]:.1f}"
+            delta = None if t not in SCALABLE else f"ML raw {ml[t]:.1f}"
+            col.metric(lab, val, delta, delta_color="off")
+        st.caption(f"Missing absorption from measurement: {needed:.1f} m² sabins · "
+                   f"ML mix provided {added_sabins(ml):.1f} · scale factor {scale:.2f} · "
+                   f"area limits: panels {limits['absorptive_panels_m2']:.0f} m², "
+                   f"clouds {limits['ceiling_clouds_m2']:.0f} m², curtains {limits['acoustic_curtains_m2']:.0f} m²")
+        capped = [lab for t, lab in zip(SCALABLE, labels) if limits[t] > 0 and rec[t] >= limits[t] - 0.05]
+        if capped:
+            st.info("Reached the area limit: " + ", ".join(capped) + ". The rest was moved to the other items.")
+        if shortfall > 0.5:
+            st.warning(f"Even with every surface at its limit, {shortfall:.0f} m² sabins are still missing. "
+                       "The target can't be reached with these treatment types - consider a higher-absorption "
+                       "ceiling (acoustic tiles), upholstered seats, or a less strict target.")
+        if needed > 0 and scale > 0 and not (1 / 3 <= scale <= 3):
+            st.warning("The model and the measurement disagree a lot (scale factor far from 1). "
+                       "Check the materials you entered, or re-measure the RT60.")
+
+    else:
+        rec = {t: float(installed[t]) for t in TARGETS}
+        st.subheader("Installed treatment (as entered)")
+        cols = st.columns(5)
+        labels = ["Panels (m²)", "Clouds (m²)", "Curtains (m²)", "Bass traps", "Diffusers (m²)"]
+        for col, t, lab in zip(cols, TARGETS, labels):
+            col.metric(lab, f"{rec[t]:.0f}" if t == "bass_traps_units" else f"{rec[t]:.1f}")
+        provided = added_sabins(rec, coef)
+        st.caption(f"This treatment adds {provided:.1f} m² sabins (mid band). To reach the {target:.2f} s target at "
+                   f"80% occupancy, {needed:.1f} m² sabins are needed"
+                   + (f": this treatment is {provided / needed:.1f}× that." if needed > 0
+                      else " (none: the room already meets it)."))
 
     # 3) Validation at several occupancy levels
-    dA_treat = added_sabins(rec)
+    dA_treat = added_sabins(rec, coef)
     srcs = lo.sources(src_kind, n_spk, D, B, H)
     Q = lo.SOURCE_TYPES[src_kind]["Q"]
     seat_pts = lo.seats(D, B)
@@ -372,7 +419,7 @@ with right:
     N = 2000
     rt_s = rt_before * (rng.lognormal(0, 0.25, N) if estimated else rng.normal(1, 0.05, N))
     A0_s = 0.161 * V / rt_s
-    treat_s = sum(COEF[t] * rec[t] * rng.lognormal(0, 0.15, N) for t in COEF)
+    treat_s = sum(coef[t] * rec[t] * rng.lognormal(0, 0.15, N) for t in coef)
     k_s = k * rng.lognormal(0, 0.25, N)
     T80_s = 0.161 * V / (A0_s + DESIGN_OCCUPANCY * k_s * F + treat_s)
     T0_s = 0.161 * V / (A0_s + treat_s)
@@ -394,6 +441,19 @@ with right:
                f"±20% tolerance: **{100 * p_tol:.0f}%**. Based on {N} random runs with: measured RT60 ±5% "
                f"{'(±25%: estimated from materials)' if estimated else ''}, treatment products' absorption ±15%, "
                "audience absorption ±25%.")
+    if checking and meas_after is not None:
+        lo_, mid_, hi_ = t0
+        err = 100 * (mid_ - meas_after) / meas_after
+        inside = lo_ <= meas_after <= hi_
+        st.subheader("Prediction vs your measurement (empty room)")
+        st.table(pd.DataFrame([{"": "RT60 after treatment (s)", "Measured": f"{meas_after:.2f}",
+                                "Predicted (Sabine)": f"{mid_:.2f}", "Predicted 90% range": f"{lo_:.2f} – {hi_:.2f}",
+                                "Eyring": f"{rows[0]['RT60 after, Eyring (s)']:.2f}", "Error": f"{err:+.0f}%"}])
+                 .set_index(""))
+        (st.success if inside else st.warning)(
+            f"The measured {meas_after:.2f} s is {'inside' if inside else 'outside'} the predicted 90% range "
+            f"({lo_:.2f}–{hi_:.2f} s); the prediction is {abs(err):.0f}% {'longer' if err > 0 else 'shorter'} "
+            "than the measurement.")
 
     # 4) Speech / music clarity check: targets, measurement, and calibrated prediction
     speech_use = cat_vals["use_case"] in ("lecture_speech", "multipurpose")
@@ -478,7 +538,10 @@ with right:
     if not advice:
         st.success("No clarity problems found with these inputs.")
 
-    st.subheader("Where to put the treatment")
+    st.subheader("Suggested layout for these quantities" if checking else "Where to put the treatment")
+    if checking:
+        st.caption("Where these amounts would work best. The prediction above uses only the total absorption, "
+                   "so it does not depend on where the treatment actually is.")
     plan_rows, shapes = lo.placement_plan(rec, D, B, H, speech_use, srcs, seat_pts)
     names = {"front": f"Stage wall ({B:.1f} m)", "rear": f"Rear wall ({B:.1f} m)",
              "A": f"Side wall A ({D:.1f} m)", "B": f"Side wall B ({D:.1f} m)"}
