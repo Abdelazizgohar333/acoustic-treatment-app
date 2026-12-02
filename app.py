@@ -62,7 +62,8 @@ def sabine(V, A):
 
 
 def eyring(V, S, A):
-    """Eyring RT60: better than Sabine when the average absorption is high or uneven."""
+    """Eyring RT60, shown for comparison only. In theory it suits highly absorbent rooms, but in measured
+    treated classrooms it predicted too short a RT60 (see Thesis files/literature_validation.md)."""
     alpha = min(A / S, 0.99)
     return 0.161 * V / (-S * math.log(1 - alpha))
 
@@ -362,8 +363,9 @@ with right:
                f"source: {src_kind} ({len(srcs)} × Q={Q:g}). STI includes {noise_dba:.0f} dBA background noise.")
     need_e = max(0.0, eyring_abs(V, S_room, target) - (A0_e + DESIGN_OCCUPANCY * k * F))
     st.caption(f"**Sabine vs Eyring:** to reach {target:.2f} s, Sabine says {needed:.1f} m² sabins are missing, "
-               f"Eyring says {need_e:.1f}. Sabine assumes evenly spread absorption and usually asks for a bit more, "
-               "so the recommendation (Sabine) is on the safe side; the Eyring column shows the likely real result.")
+               f"Eyring says {need_e:.1f}. The recommendation uses Sabine: in published before/after measurements "
+               "of treated classrooms, Sabine predicted the treated RT60 within about 5%, while Eyring came out "
+               "20–30% too short. Read the Eyring column as an optimistic lower bound, not the expected result.")
 
     # 3b) Uncertainty: how sure are these numbers?
     rng = np.random.default_rng(0)
