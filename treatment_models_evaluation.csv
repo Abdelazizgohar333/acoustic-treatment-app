@@ -1,0 +1,6 @@
+target,actual_mean,pred_mean,mae,r2
+absorptive_panels_m2,34.3,34.43,4.36,0.9829
+ceiling_clouds_m2,18.33,18.42,2.23,0.9842
+acoustic_curtains_m2,22.7,23.86,3.22,0.9006
+bass_traps_units,3.02,3.01,0.37,0.9486
+diffusers_m2,76.04,75.96,0.63,0.9996
