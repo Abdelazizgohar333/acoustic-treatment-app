@@ -28,6 +28,13 @@ streamlit run app.py                         # opens the app in the browser
 | `train_model.py` | Early experiment (Random Forest vs Gradient Boosting, panels only) |
 | `_backup_original/` | Earlier versions of every file |
 
+## Two modes
+
+- **Recommend treatment**: the app designs the treatment (ML mix, calibrated to the measured RT60) and says where to put it.
+- **Check an existing treatment**: you enter a treatment that is installed, planned or temporary (m² and, optionally,
+  the products' absorption). The app predicts RT60, C50, D50 and STI with the same physics, and, if you enter the RT60
+  measured after treatment, shows whether it falls inside the predicted 90% range.
+
 ## What goes in, and where it comes from
 
 | Input | Source |
