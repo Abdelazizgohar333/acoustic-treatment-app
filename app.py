@@ -221,31 +221,45 @@ with left:
                f"= {k_default:.2f} per m² floor. For this room: {k:.2f} × {L * W:.0f} m² floor = "
                f"{k * L * W:.1f} m² sabins added at 100% occupancy.")
 
+    def frame_for(stage_idx):
+        stage = lo.STAGE_OPTIONS[stage_idx]
+        if L < W:                                  # room_frame assumes L is the long side
+            stage = lo.STAGE_OPTIONS[1 - stage_idx]
+        return stage, *lo.room_frame(L, W, stage)
+
     st.subheader("Stage & sound source")
-    stage_labels = [f"On a {min(L, W):.1f} m wall → seats go {max(L, W):.1f} m back",
-                    f"On a {max(L, W):.1f} m wall → seats go {min(L, W):.1f} m back"]
-    stage_idx = st.selectbox("Which wall is the stage (or lecturer) on?", [0, 1],
-                             format_func=lambda i: stage_labels[i],
-                             help="Stand at the stage and look at the audience. The wall behind you is the "
-                                  "stage wall. Usually it's a short wall, so the hall is long and deep.")
-    stage = lo.STAGE_OPTIONS[stage_idx]
-    if L < W:                                      # room_frame assumes L is the long side
-        stage = lo.STAGE_OPTIONS[1 - stage_idx]
-    D, B = lo.room_frame(L, W, stage)
-    src_kind = st.selectbox("Sound source", list(lo.SOURCE_TYPES),
-                            help="Directivity Q: voice 2, point speakers 6, column/line array 15, ceiling speakers 4.")
-    is_pa = lo.SOURCE_TYPES[src_kind]["pa"]
-    if is_pa:
-        n_spk = int(st.number_input("Number of speakers", 1, 40,
-                                    lo.default_speaker_count(src_kind, D, B, H), 1,
-                                    help="Point/column speakers: 2 at the stage; extra ones become delay "
-                                         "speakers on the side walls. Ceiling: spread over the audience."))
-        level_mode = ("pa", st.number_input("PA speech level at the listeners (dBA)", 50.0, 90.0, 68.0, 1.0,
-                                            help="What the system is set to deliver; 65-70 dBA is typical."))
+    set_stage = st.checkbox("Set the stage and sound system (optional)", value=False,
+                            help="Leave it off and the app assumes a lecturer speaking without a PA "
+                                 "(60 dBA at 1 m) from the short wall. It only changes C50, D50, STI and "
+                                 "the layout, not the RT60 or the amount of treatment.")
+    if set_stage:
+        stage_labels = [f"On a {min(L, W):.1f} m wall → seats go {max(L, W):.1f} m back",
+                        f"On a {max(L, W):.1f} m wall → seats go {min(L, W):.1f} m back"]
+        stage_idx = st.selectbox("Which wall is the stage (or lecturer) on?", [0, 1],
+                                 format_func=lambda i: stage_labels[i],
+                                 help="Stand at the stage and look at the audience. The wall behind you is the "
+                                      "stage wall. Usually it's a short wall, so the hall is long and deep.")
+        stage, D, B = frame_for(stage_idx)
+        src_kind = st.selectbox("Sound source", list(lo.SOURCE_TYPES),
+                                help="Directivity Q: voice 2, point speakers 6, column/line array 15, ceiling speakers 4.")
+        is_pa = lo.SOURCE_TYPES[src_kind]["pa"]
+        if is_pa:
+            n_spk = int(st.number_input("Number of speakers", 1, 40,
+                                        lo.default_speaker_count(src_kind, D, B, H), 1,
+                                        help="Point/column speakers: 2 at the stage; extra ones become delay "
+                                             "speakers on the side walls. Ceiling: spread over the audience."))
+            level_mode = ("pa", st.number_input("PA speech level at the listeners (dBA)", 50.0, 90.0, 68.0, 1.0,
+                                                help="What the system is set to deliver; 65-70 dBA is typical."))
+        else:
+            n_spk = 1
+            level_mode = ("voice", st.number_input("Lecturer voice level at 1 m (dBA)", 45.0, 80.0, 60.0, 1.0,
+                                                   help="Normal voice about 60 dBA, raised about 66 (ISO 9921)."))
     else:
-        n_spk = 1
-        level_mode = ("voice", st.number_input("Lecturer voice level at 1 m (dBA)", 45.0, 80.0, 60.0, 1.0,
-                                               help="Normal voice about 60 dBA, raised about 66 (ISO 9921)."))
+        stage_idx = 0
+        stage, D, B = frame_for(stage_idx)
+        src_kind, n_spk, is_pa = "Lecturer voice (no PA)", 1, False
+        level_mode = ("voice", 60.0)
+        st.caption("Assumed: lecturer voice (no PA), 60 dBA at 1 m, from the short wall.")
 
     st.subheader("Noise & speech clarity")
     noise_dba = st.number_input("Background noise, empty room (dBA)", 20.0, 80.0, 40.0, 1.0,
